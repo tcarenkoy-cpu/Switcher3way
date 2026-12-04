@@ -18,6 +18,12 @@ internal sealed record UpdateInfo(string Version, string Notes, string MsiUrl, s
 /// </summary>
 internal sealed class UpdateChecker
 {
+#if STANDALONE
+    private static bool IsPortableBuild => true;
+#else
+    private static bool IsPortableBuild => false;
+#endif
+
     private const string ReleasesApi = "https://api.github.com/repos/WhisKeySwitch/Switcher3way/releases";
     private const string TagPrefix = "windows-v";
     private static readonly TimeSpan Interval = TimeSpan.FromHours(24);
@@ -47,6 +53,7 @@ internal sealed class UpdateChecker
     public void StartSchedule()
     {
         _timer.Stop();
+        if (IsPortableBuild) return;
         // The Store services updates for packaged builds, and self-updating one is against policy.
         if (PackageInfo.IsPackaged) { Diagnostics.Log("update: packaged build — the Store handles updates"); return; }
         if (!_settings.CheckForUpdates) return;
@@ -62,6 +69,13 @@ internal sealed class UpdateChecker
 
     private void Check(bool interactive)
     {
+        if (IsPortableBuild)
+        {
+            if (interactive)
+                UpdatePromptWindow.ShowMessage("Portable build",
+                    "Please download updates manually from the portable release repository.");
+            return;
+        }
         if (PackageInfo.IsPackaged)
         {
             // Manual check in a Store build: point at the Store rather than downloading an MSI.

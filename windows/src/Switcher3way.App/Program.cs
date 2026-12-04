@@ -28,8 +28,12 @@ internal static class Program
         // package identity; inside MSIX the runtime arrives through the manifest's framework dependency
         // and the API fails — which made the Store build show "Windows App Runtime 1.6 isn't installed"
         // and quit, on a machine where it plainly was installed.
-        bool packaged = PackageInfo.IsPackaged;
-        if (!packaged && !Bootstrap.TryInitialize(0x00010006, out _)) // 1.6.x
+        #if STANDALONE
+        bool needsBootstrap = false;
+#else
+        bool needsBootstrap = !PackageInfo.IsPackaged;
+#endif
+        if (needsBootstrap && !Bootstrap.TryInitialize(0x00010006, out _)) // 1.6.x
         {
             MessageBoxW(IntPtr.Zero,
                 "Switcher3way needs the Windows App Runtime 1.6, which isn't installed.\n\n" +
@@ -66,7 +70,7 @@ internal static class Program
             {
                 Diagnostics.LogAlways("main: handing the activation to the running copy failed: " + ex.InnerException?.Message);
             }
-            if (!packaged) Bootstrap.Shutdown();
+            if (needsBootstrap) Bootstrap.Shutdown();
             return;
         }
 
@@ -82,7 +86,7 @@ internal static class Program
         }
         finally
         {
-            if (!packaged) Bootstrap.Shutdown();
+            if (needsBootstrap) Bootstrap.Shutdown();
         }
     }
 
