@@ -1,4 +1,22 @@
-# Switcher3Way
+## Windows Portable Edition — .NET 10
+
+[![Download Portable x64](https://img.shields.io/badge/Download-Portable%20x64-blue?style=for-the-badge&logo=windows)](https://github.com/tcarenkoy-cpu/Switcher3way/releases/tag/windows-v0.7.2-portable)
+
+An unofficial standalone Windows build.
+
+- .NET 10 LTS
+- Windows App SDK 2.7.0
+- No external Runtime installation
+- No Microsoft Store required
+- Manual updates only
+
+[Download](https://github.com/tcarenkoy-cpu/Switcher3way/releases/tag/windows-v0.7.2-portable) | [Source code](https://github.com/tcarenkoy-cpu/Switcher3way/tree/portable-net10) | [Build instructions](https://github.com/tcarenkoy-cpu/Switcher3way/blob/portable-net10/README.portable.md)
+
+**Українською:** автономна версія для Windows x64, яка не потребує встановлення додаткових Runtime-компонентів.
+
+*Experimental, unofficial and unsigned release.*
+
+---# Switcher3Way
 
 <p align="center">
   <img src="icon.png" width="128" alt="Switcher3Way icon">
