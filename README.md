@@ -1,20 +1,35 @@
-## Windows Portable Edition — .NET 10
+## Windows Portable Edition — Bugfix 2
 
-[![Download Portable x64](https://img.shields.io/badge/Download-Portable%20x64-blue?style=for-the-badge&logo=windows)](https://github.com/tcarenkoy-cpu/Switcher3way/releases/tag/windows-v0.7.2-portable)
+[![Download Portable x64](https://img.shields.io/badge/Download-Bugfix%202-blue?style=for-the-badge&logo=windows)](https://github.com/tcarenkoy-cpu/Switcher3way/releases/tag/windows-v0.7.2-portable-bugfix2)
 
-An unofficial standalone Windows build.
+### Features and improvements
 
-- .NET 10 LTS
-- Windows App SDK 2.7.0
-- No external Runtime installation
-- No Microsoft Store required
-- Manual updates only
+- .NET 10 LTS and Windows App SDK 2.7.0.
+- Fully self-contained Windows x64 build.
+- No Microsoft Store or external Runtime required.
+- Unlimited manual keyboard layout cycling.
+- Manual correction takes priority over automatic conversion.
+- Fixed ambiguous language settings.
+- Improved Ukrainian word recognition.
+- Improved settings persistence.
+- Manual updates only.
 
-[Download](https://github.com/tcarenkoy-cpu/Switcher3way/releases/tag/windows-v0.7.2-portable) | [Source code](https://github.com/tcarenkoy-cpu/Switcher3way/tree/portable-net10) | [Build instructions](https://github.com/tcarenkoy-cpu/Switcher3way/blob/portable-net10/README.portable.md)
+**[Download latest portable release](https://github.com/tcarenkoy-cpu/Switcher3way/releases/tag/windows-v0.7.2-portable-bugfix2)** | [Source code](https://github.com/tcarenkoy-cpu/Switcher3way/tree/portable-bugfix-2) | [Build instructions](https://github.com/tcarenkoy-cpu/Switcher3way/blob/portable-bugfix-2/README.portable.md)
 
-**Українською:** автономна версія для Windows x64, яка не потребує встановлення додаткових Runtime-компонентів.
+### Українською
 
-*Experimental, unofficial and unsigned release.*
+Автономна версія Switcher3Way для Windows x64.
+
+- Необмежене ручне перемикання розкладок.
+- Пріоритет ручної конвертації над автоматичною.
+- Виправлено налаштування неоднозначних слів.
+- Покращено розпізнавання українських слів.
+- Покращено збереження налаштувань.
+- Не потребує встановлення додаткових Runtime-компонентів Microsoft.
+
+*Unofficial, experimental and unsigned build. Long-term stability testing is ongoing.*
+
+---
 
 ---# Switcher3Way
 
