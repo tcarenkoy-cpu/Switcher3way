@@ -22,6 +22,14 @@ internal sealed class KeyboardMonitor
     private Native.LowLevelKeyboardProc? _proc, _mouseProc; // keep the delegates alive
     private Native.WinEventProc? _winEventProc;
     private IntPtr _bufferHwnd; // the foreground window the current buffer belongs to
+    private bool _manualCurrentWord; // guarded by _lock; do not auto-fix a manually steered word
+
+    public void MarkCurrentWordManual()
+    {
+        lock (_lock)
+            if (_current.Count > 0 && _bufferHwnd == Native.GetForegroundWindow())
+                _manualCurrentWord = true;
+    }
 
     // Double-tap trigger state (e.g. the default double Ctrl).
     private bool _triggerHeld, _otherBetween;
@@ -163,7 +171,7 @@ internal sealed class KeyboardMonitor
             // If focus moved since the buffer was filled (e.g. Alt+Tab, no click), it's stale.
             if (_bufferHwnd != IntPtr.Zero && Native.GetForegroundWindow() != _bufferHwnd)
             {
-                _current.Clear(); _prev.Clear(); _bufferHwnd = IntPtr.Zero;
+                _current.Clear(); _prev.Clear(); _bufferHwnd = IntPtr.Zero; _manualCurrentWord = false;
                 return (Array.Empty<TypedKey>(), Array.Empty<TypedKey>());
             }
             return (new List<TypedKey>(_current), new List<TypedKey>(_prev));
@@ -216,7 +224,7 @@ internal sealed class KeyboardMonitor
     private void ClearBuffer(string reason = "?")
     {
         Diagnostics.Log($"  buf: cleared ({reason})");
-        lock (_lock) { _current.Clear(); _prev.Clear(); _bufferHwnd = IntPtr.Zero; }
+        lock (_lock) { _current.Clear(); _prev.Clear(); _bufferHwnd = IntPtr.Zero; _manualCurrentWord = false; }
         Typed?.Invoke();        // also end any in-progress manual cycle
         PhraseReset?.Invoke();  // click / app switch ends the phrase
     }
@@ -333,7 +341,12 @@ internal sealed class KeyboardMonitor
                 bool intoPrev;
                 lock (_lock)
                 {
-                    if (_current.Count > 0) { _current.RemoveAt(_current.Count - 1); intoPrev = false; }
+                    if (_current.Count > 0)
+                    {
+                        _current.RemoveAt(_current.Count - 1);
+                        if (_current.Count == 0) _manualCurrentWord = false;
+                        intoPrev = false;
+                    }
                     else intoPrev = true;
                 }
                 // Backspacing past the start of the word edits the *finished* one, so its recorded form
@@ -374,7 +387,7 @@ internal sealed class KeyboardMonitor
     private void CompleteWord(uint boundaryVk)
     {
         List<TypedKey>? finished = null;
-        bool extraSpace = false, focusMoved = false;
+        bool extraSpace = false, focusMoved = false, manual = false;
         lock (_lock)
         {
             if (_current.Count == 0)
@@ -386,17 +399,26 @@ internal sealed class KeyboardMonitor
             {
                 Diagnostics.Log($"  buf: dropped at boundary — focus moved (buf hwnd {_bufferHwnd:X}, fg {Native.GetForegroundWindow():X})");
                 _current.Clear(); _prev.Clear(); _bufferHwnd = IntPtr.Zero; focusMoved = true;
+                _manualCurrentWord = false;
             }
             else
             {
                 finished = new List<TypedKey>(_current);
                 _prev.Clear(); _prev.AddRange(_current); _current.Clear();
                 _boundarySeq = _keySeq; // the boundary key itself is already counted
+                manual = _manualCurrentWord;
+                _manualCurrentWord = false;
             }
         }
         // Fire outside the lock (handlers may re-enter the monitor's public surface).
         if (extraSpace) { ExtraSpace?.Invoke(); return; }
         if (focusMoved || finished is null) return;
+        if (manual)
+        {
+            // Do not enqueue an automatic or retroactive rewrite of this explicit user choice.
+            PhraseReset?.Invoke();
+            return;
+        }
         char boundary = boundaryVk switch { 0x0D => '\n', 0x09 => '\t', _ => ' ' };
         WordCompleted?.Invoke(finished, boundary);
     }

@@ -63,14 +63,57 @@ public class EvaluateTests
     }
 
     [Fact]
-    public void ManualPlan_ambiguous_promotesPreferredLanguage()
+    public void ManualPlan_ambiguous_keepsLayoutOrder()
     {
-        // ru and uk render differently and are both valid → ambiguous. Preference uk → uk offered first.
+        // Both are valid; manual order is independent of the automatic ambiguity preference.
         var r = Build(
             renders: new() { ["en"] = "ghbdtn", ["ru"] = "привет", ["uk"] = "привіт" },
             validWords: new() { ["ru"] = new() { "привет" }, ["uk"] = new() { "привіт" } });
-        var plan = r.ManualPlan(Keys, capsLock: false, preferredAmbiguityLang: "uk");
+        var plan = r.ManualPlan(Keys, capsLock: false);
         Assert.NotNull(plan);
-        Assert.Equal("uk", plan!.Candidates[0].TargetLayoutId);
+        Assert.Equal(new[] { "ru", "uk" }, plan!.Candidates.Select(c => c.TargetLayoutId));
     }
+
+    [Theory]
+    [InlineData("en", "en")]
+    [InlineData("ru", "ru")]
+    [InlineData("en", null)]
+    public void DistinctiveUkrainianWord_isNotBlockedByPreviousPhrase(string current, string? phrase)
+    {
+        var r = Build(new() { ["en"] = "syis", ["ru"] = "ыншы", ["uk"] = "інші" },
+                      new() { ["uk"] = new() { "інші" } }, current);
+        var c = Assert.IsType<Outcome.Convert>(r.Evaluate(Keys, false, phrase, allowAmbiguous: false));
+        Assert.Equal("uk", c.Decision.TargetLayoutId);
+        Assert.Equal("інші", c.Decision.Converted);
+    }
+
+    [Fact]
+    public void CorrectlyTypedUkrainianWord_isKept()
+    {
+        var r = Build(new() { ["en"] = "syis", ["ru"] = "ыншы", ["uk"] = "інші" },
+                      new() { ["uk"] = new() { "інші" } }, "uk");
+        Assert.Equal(KeepReason.ValidInCurrent, Assert.IsType<Outcome.Keep>(r.Evaluate(Keys, false, "en")).Reason);
+    }
+
+    [Fact]
+    public void OrdinaryShortWord_stillRespectsPhraseGuard()
+    {
+        var r = Build(new() { ["en"] = "nfv", ["ru"] = "там", ["uk"] = "там" },
+                      new() { ["uk"] = new() { "там" } });
+        Assert.Equal(KeepReason.PhraseDisagrees, Assert.IsType<Outcome.Keep>(r.Evaluate(Keys, false, "en")).Reason);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("uk")]
+    [InlineData("ru")]
+    public void AmbiguityOff_preventsShortWordConversionOrDeferral(string? phrase)
+    {
+        var r = Build(new() { ["en"] = "nfv", ["ru"] = "там", ["uk"] = "там" },
+                      new() { ["uk"] = new() { "там" }, ["ru"] = new() { "там" } });
+        var a = Assert.IsType<Outcome.Ambiguous>(r.Evaluate(Keys, false, phrase, allowAmbiguous: false));
+        Assert.Null(NWayResolver.ResolveAmbiguity(a.Winners, phrase, "off"));
+        Assert.Equal(2, a.Winners.Count);
+    }
+
 }

@@ -44,4 +44,20 @@ public class RealDictionaryTests
         Assert.Equal("uk", d!.TargetLayoutId);
         Assert.Equal("привіт", d.Converted);
     }
+
+    [Theory]
+    [InlineData("en")]
+    [InlineData("ru")]
+    public void BundledDictionary_recognisesInshiEvenWithPreviousPhrase(string current)
+    {
+        Assert.True(Real.IsValidWord("інші", "uk"));
+        var layouts = new List<Layout> { new("en", "en"), new("ru", "ru"), new("uk", "uk") };
+        var renders = new Dictionary<string, string?> { ["en"] = "syis", ["ru"] = "ыншы", ["uk"] = "інші" };
+        var resolver = new NWayResolver(new FakeCatalog(layouts, current, renders), Real, new FakeAlways());
+        var result = Assert.IsType<Outcome.Convert>(resolver.Evaluate(new[] { new TypedKey(1, false, false) },
+            capsLock: false, phraseLang: current, allowAmbiguous: false));
+        Assert.Equal("uk", result.Decision.TargetLayoutId);
+        Assert.Equal("інші", result.Decision.Converted);
+    }
+
 }

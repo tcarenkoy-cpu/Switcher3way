@@ -195,14 +195,25 @@ public sealed class SettingsManager
         return new SettingsManager { LoadFailed = true };
     }
 
+    private static readonly object SaveLock = new();
+
     public void Save()
     {
-        try
+        lock (SaveLock)
         {
-            Directory.CreateDirectory(Dir);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(this, SettingsJson.Default.SettingsManager));
+            var temp = FilePath + ".tmp";
+            try
+            {
+                Directory.CreateDirectory(Dir);
+                File.WriteAllText(temp, JsonSerializer.Serialize(this, SettingsJson.Default.SettingsManager));
+                File.Move(temp, FilePath, overwrite: true);
+            }
+            catch (Exception ex)
+            {
+                // Do not truncate the previous settings on failure or log any preference contents.
+                Diagnostics.LogAlways($"settings: save failed ({ex.GetType().Name})");
+            }
         }
-        catch { /* best-effort; a failed save must not crash the app */ }
     }
 
     /// <summary>Pause for a duration, or (null) until restart.</summary>

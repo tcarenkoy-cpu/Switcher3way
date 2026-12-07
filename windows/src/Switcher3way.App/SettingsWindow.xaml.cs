@@ -74,7 +74,6 @@ public sealed partial class SettingsWindow : Window
         RebuildLanguageCombo();
 
         AutoFixToggle.IsOn = _s.AutoFix;
-        RebuildAmbiguousCombo();
         UpdatesToggle.IsOn = _s.CheckForUpdates;
         DebugToggle.IsOn = _s.DebugLog;
         LogPathText.Text = Diagnostics.FilePath;
@@ -87,12 +86,8 @@ public sealed partial class SettingsWindow : Window
         ApplyLanguage();
     }
 
-    private sealed record AmbLang(string Value, string Name) { public override string ToString() => Name; }
-    /// <summary>Built on demand: the language names stay as they are, "Do not convert" is localized.</summary>
-    private static AmbLang[] AmbLangs() => new AmbLang[]
-    {
-        new("uk", "Українська"), new("ru", "Русский"), new("off", Loc.T("settings.autofix.ambiguousLang.off")),
-    };
+    // Stable setting values, independent of WinUI's managed-object projection and localized labels.
+    private static readonly string[] AmbiguousValues = { "uk", "ru", "off" };
 
     private void RefreshStatus()
     {
@@ -209,10 +204,17 @@ public sealed partial class SettingsWindow : Window
         bool wasLoading = _loading;
         _loading = true;
         var current = _s.AmbiguousLang;
-        AmbiguousCombo.Items.Clear();
-        foreach (var a in AmbLangs()) AmbiguousCombo.Items.Add(a);
-        AmbiguousCombo.SelectedItem = AmbLangs().FirstOrDefault(a => a.Value == current) ?? AmbLangs()[0];
-        _loading = wasLoading;
+        try
+        {
+            AmbiguousCombo.Items.Clear();
+            // Explicit WinUI containers: do not rely on boxing a private C# record into IInspectable.
+            AmbiguousCombo.Items.Add(new ComboBoxItem { Content = "Українська" });
+            AmbiguousCombo.Items.Add(new ComboBoxItem { Content = "Русский" });
+            AmbiguousCombo.Items.Add(new ComboBoxItem { Content = Loc.T("settings.autofix.ambiguousLang.off") });
+            int index = Array.IndexOf(AmbiguousValues, current);
+            AmbiguousCombo.SelectedIndex = index >= 0 ? index : 0;
+        }
+        finally { _loading = wasLoading; }
     }
 
     /// <summary>Rebuilt on a language change so "System default" and the "partial" tags follow it.</summary>
@@ -244,9 +246,11 @@ public sealed partial class SettingsWindow : Window
 
     private void AmbiguousCombo_SelectionChanged(object s, SelectionChangedEventArgs e)
     {
-        if (_loading || AmbiguousCombo.SelectedItem is not AmbLang a) return;
-        _s.AmbiguousLang = a.Value;
+        int index = AmbiguousCombo.SelectedIndex;
+        if (_loading || index < 0 || index >= AmbiguousValues.Length) return;
+        _s.AmbiguousLang = AmbiguousValues[index];
         Commit();
+        Diagnostics.Log($"settings: ambiguity preference = {_s.AmbiguousLang}");
     }
 
     // ---- Advanced ---------------------------------------------------------------------------

@@ -153,7 +153,7 @@ public class RescueTests
     public void ManualPlan_promotesRescuedCandidate()
     {
         var plan = Resolver("uk", TriRender.FromUkrainian("лншм"))
-            .ManualPlan(Key, capsLock: false, preferredAmbiguityLang: "uk");
+            .ManualPlan(Key, capsLock: false);
         Assert.NotNull(plan);
         Assert.Equal("kyiv", plan!.Candidates[0].Converted);
     }

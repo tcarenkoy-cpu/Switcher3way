@@ -117,4 +117,20 @@ public sealed record ManualCandidate(string TargetLayoutId, string Converted);
 /// A manual-trigger plan: the original text (rendered in the current layout), the layout active
 /// before the first conversion, and the ordered candidates to cycle through.
 /// </summary>
-public sealed record ManualPlan(string Original, string OriginalLayoutId, IReadOnlyList<ManualCandidate> Candidates);
+public sealed record ManualPlan(string Original, string OriginalLayoutId, IReadOnlyList<ManualCandidate> Candidates)
+{
+    // The final slot is the exact original. A successful step always wraps, never discards the plan.
+    public ManualCandidate AtStep(int step) => step == Candidates.Count
+        ? new ManualCandidate(OriginalLayoutId, Original) : Candidates[step];
+
+    public int NextStep(int step) => (step + 1) % (Candidates.Count + 1);
+
+    // Start with the auto-converted text on screen. First tap restores the exact original;
+    // subsequent taps visit the remaining layouts before returning to the auto-converted text.
+    public static ManualPlan AfterAuto(string original, string previousLayoutId, string converted,
+                                       string targetLayoutId, IEnumerable<ManualCandidate> alternatives) =>
+        new(original, previousLayoutId, alternatives
+            .Where(c => c.TargetLayoutId != previousLayoutId && c.TargetLayoutId != targetLayoutId)
+            .DistinctBy(c => c.TargetLayoutId)
+            .Append(new ManualCandidate(targetLayoutId, converted)).ToArray());
+}

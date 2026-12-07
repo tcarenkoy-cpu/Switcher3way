@@ -117,15 +117,48 @@ public class NWayResolverTests
     }
 
     [Fact]
-    public void ManualPlan_dropsDuplicateRenders()
+    public void ManualPlan_keepsIdenticalRendersAsSeparateLayouts()
     {
-        // ru and uk render identically → only one candidate offered.
+        // ru and uk render identically, but the user can still choose each layout.
         var r = Build(
             renders: new() { ["en"] = "ghbdtn", ["ru"] = "привет", ["uk"] = "привет" },
             validWords: new());
         var plan = r.ManualPlan(Keys, capsLock: false);
         Assert.NotNull(plan);
-        Assert.Single(plan!.Candidates);
+        Assert.Equal(new[] { "ru", "uk" }, plan!.Candidates.Select(c => c.TargetLayoutId));
+        Assert.All(plan.Candidates, c => Assert.Equal("привет", c.Converted));
+    }
+
+    [Fact]
+    public void ManualPlan_includesSameTextAsOriginal_andWrapsRepeatedly()
+    {
+        var r = Build(new() { ["en"] = "ghj,ktvf", ["ru"] = "проблема", ["uk"] = "проблема" },
+                      new(), current: "ru");
+        var plan = r.ManualPlan(Keys, capsLock: false)!;
+        Assert.Equal(new[] { "uk", "en" }, plan.Candidates.Select(c => c.TargetLayoutId));
+        int step = 0;
+        for (int i = 0; i < 12; i++)
+        {
+            var candidate = plan.AtStep(step);
+            Assert.Equal(new[] { "uk", "en", "ru" }[i % 3], candidate.TargetLayoutId);
+            Assert.Equal(i % 3 == 1 ? "ghj,ktvf" : "проблема", candidate.Converted);
+            step = plan.NextStep(step);
+        }
+    }
+
+    [Fact]
+    public void ManualPlan_afterAuto_undoThenAllLayoutsRepeatedly()
+    {
+        var plan = ManualPlan.AfterAuto("іщдгешщт", "uk", "solution", "en",
+            new[] { new ManualCandidate("ru", "ыщдгешщт") });
+        int step = plan.Candidates.Count;
+        for (int i = 0; i < 12; i++)
+        {
+            var candidate = plan.AtStep(step);
+            Assert.Equal(new[] { "uk", "ru", "en" }[i % 3], candidate.TargetLayoutId);
+            Assert.Equal(new[] { "іщдгешщт", "ыщдгешщт", "solution" }[i % 3], candidate.Converted);
+            step = plan.NextStep(step);
+        }
     }
 
     [Fact]

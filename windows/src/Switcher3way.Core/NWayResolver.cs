@@ -139,8 +139,9 @@ public sealed class NWayResolver
     /// <c>PhraseTracker.LockedLang</c>). It is the tie-breaker for words too short to decide alone:
     /// with it, a two-letter word converts because the phrase says so; without it, the word waits.
     /// </param>
-    public Outcome Evaluate(IReadOnlyList<TypedKey> keys, bool capsLock, string? phraseLang = null) =>
-        Evaluate(keys, capsLock, phraseLang, weighEvidence: true);
+    public Outcome Evaluate(IReadOnlyList<TypedKey> keys, bool capsLock, string? phraseLang = null,
+                            bool allowAmbiguous = true) =>
+        Evaluate(keys, capsLock, phraseLang, weighEvidence: true, allowAmbiguous: allowAmbiguous);
 
     /// <param name="weighEvidence">
     /// Whether the precision guards apply. They exist to stop the app acting on its own initiative
@@ -149,7 +150,7 @@ public sealed class NWayResolver
     /// <see cref="ManualPlan"/> turns them off.
     /// </param>
     private Outcome Evaluate(IReadOnlyList<TypedKey> keys, bool capsLock, string? phraseLang,
-                             bool weighEvidence)
+                             bool weighEvidence, bool allowAmbiguous = true)
     {
         if (keys.Count == 0) return new Outcome.Keep();
 
@@ -225,6 +226,11 @@ public sealed class NWayResolver
         // landed in and word-shaped in the one it was meant for, and that asymmetry is checkable.
         if (winners.Count == 0) return Rescue(current, byLang, capsLock) ?? new Outcome.Keep();
 
+        // When ambiguity is disabled, do not let phrase evidence turn several dictionary hits
+        // into a single Convert or Defer (which could later be retroactively rewritten).
+        if (!allowAmbiguous && winners.Count > 1)
+            return new Outcome.Ambiguous(current.Text, winners);
+
         // Both guards below weigh how much the dictionary hit is actually worth, and the order between
         // them matters: the near-miss test is itself meaningless on a very short word, because almost
         // any two-letter string is one edit from one of the 160 the English dictionary accepts. Short
@@ -249,7 +255,15 @@ public sealed class NWayResolver
                 return _dict.VerifyTrust(byPhrase.Lang)
                     ? new Outcome.Convert(new Decision(byPhrase.LayoutId, current.Text, byPhrase.Converted))
                     : new Outcome.Keep(KeepReason.DictionaryUntrusted);
-            if (phraseLang is not null) return new Outcome.Keep(KeepReason.PhraseDisagrees);
+            // A short, uniquely valid Ukrainian rendering with a Ukrainian-specific letter is
+            // stronger evidence than a stale phrase lock. Keep the guard for ordinary short words,
+            // valid source words (already returned above), and competing dictionary matches.
+            bool distinctiveUkrainian = coreLength >= UndecidableBelow && winners.Count == 1
+                && winners[0].Lang == "uk" && (currentLang is "en" or "ru")
+                && SoftGates.LetterCore(winners[0].Converted).ToLowerInvariant().IndexOfAny(new[] { 'і', 'ї', 'є', 'ґ' }) >= 0
+                && !string.Equals(current.Text, winners[0].Converted, StringComparison.OrdinalIgnoreCase);
+            if (phraseLang is not null && !distinctiveUkrainian)
+                return new Outcome.Keep(KeepReason.PhraseDisagrees);
 
             // Nothing has settled the phrase yet. Under four characters there is no honest way to tell
             // a short Ukrainian word from a short English one, so hold the word — unconverted, but
@@ -370,12 +384,11 @@ public sealed class NWayResolver
 
     /// <summary>
     /// Manual-trigger plan: the original render + ordered candidates to cycle through. Unlike
-    /// <see cref="Resolve"/>, this is an explicit user action, so it cycles through ALL layouts that
-    /// give a different render (even without a dictionary and under ambiguity); the unambiguous
-    /// dictionary winner, if any, is placed first. Null if a render is impossible.
+    /// <see cref="Resolve"/>, this explicit user action includes every renderable layout, even if
+    /// another layout produces identical text or no dictionary accepts it. A unique dictionary
+    /// winner may be placed first; the automatic ambiguity preference never affects this plan.
     /// </summary>
-    public ManualPlan? ManualPlan(IReadOnlyList<TypedKey> keys, bool capsLock,
-                                  string? preferredAmbiguityLang = null)
+    public ManualPlan? ManualPlan(IReadOnlyList<TypedKey> keys, bool capsLock)
     {
         if (keys.Count == 0) return null;
         // Remote-desktop forwarded chars render identically in every layout — cycling is pointless.
@@ -386,43 +399,34 @@ public sealed class NWayResolver
         var currentLayout = layouts.FirstOrDefault(l => l.Id == currentId);
         if (currentLayout is null) return null;
         var original = _layouts.Render(keys, currentLayout);
-        if (original is null) return null;
+        if (string.IsNullOrEmpty(original)) return null;
 
         var ordered = Rotate(layouts, currentId);
         var candidates = new List<ManualCandidate>();
-        var seen = new HashSet<string> { original };
+        var seen = new HashSet<string> { currentId };
         foreach (var layout in ordered)
         {
-            if (layout.Id == currentId) continue;
+            if (!seen.Add(layout.Id)) continue;
             var rendered = _layouts.Render(keys, layout);
-            if (rendered is null || seen.Contains(rendered)) continue;
-            seen.Add(rendered);
+            if (string.IsNullOrEmpty(rendered)) continue;
             candidates.Add(new ManualCandidate(layout.Id, rendered));
         }
         if (candidates.Count == 0) return null;
 
-        // Put the "correct" layout first, so one tap gives it. Unambiguous → the dictionary winner;
-        // ambiguous (uk↔ru) → the preferred ambiguity language, so one tap matches auto-fix.
-        string? promoteLayoutId = null, promoteConverted = null;
+        // Prefer a unique winner on the first tap, without filtering any other layout.
+        string? promoteLayoutId = null;
         switch (Evaluate(keys, capsLock, phraseLang: null, weighEvidence: false))
         {
             case Outcome.Convert c:
                 promoteLayoutId = c.Decision.TargetLayoutId;
-                promoteConverted = c.Decision.Converted;
                 break;
             case Outcome.Rescued r:
                 promoteLayoutId = r.Decision.TargetLayoutId;
-                promoteConverted = r.Decision.Converted;
-                break;
-            case Outcome.Ambiguous a when preferredAmbiguityLang is string p && p != "off":
-                var w = a.Winners.FirstOrDefault(x => x.Lang == p);
-                if (w is not null) { promoteLayoutId = w.LayoutId; promoteConverted = w.Converted; }
                 break;
         }
         if (promoteLayoutId is not null)
         {
             var idx = candidates.FindIndex(c => c.TargetLayoutId == promoteLayoutId);
-            if (idx < 0) idx = candidates.FindIndex(c => c.Converted == promoteConverted);
             if (idx >= 0)
             {
                 var w = candidates[idx];

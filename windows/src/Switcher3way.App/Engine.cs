@@ -133,12 +133,8 @@ internal sealed class Engine
         Hint?.Invoke(Loc.T(titleKey), Loc.Tf(bodyKey, args), Loc.Tf(chipKey, args));
     }
 
-    /// <summary>
-    /// Layouts we could actually convert between: a known language with a bundled dictionary. Below two,
-    /// the app has nothing to do and should say so rather than appear inert.
-    /// </summary>
-    private int UsableLayoutCount() =>
-        _catalog.InstalledLayouts().Count(l => l.Lang is not null && _dict.IsAvailable(l.Lang));
+    // Manual conversion is available even when a layout has no dictionary.
+    private int UsableLayoutCount() => _catalog.InstalledLayouts().Select(l => l.Id).Distinct().Count();
 
     /// <summary>
     /// Tell the user a conversion did not happen, in terms of what actually went wrong.
@@ -182,6 +178,8 @@ internal sealed class Engine
         public required string OnScreenText;
         /// <summary>Started from a selection: the first replacement erases it with one backspace.</summary>
         public bool FromSelection;
+        public bool FirstManualStep = true;
+        public string? UndoCandidate;
     }
 
     private readonly SettingsManager _settings;
@@ -278,7 +276,8 @@ internal sealed class Engine
 
         bool caps = word.Any(k => k.Caps);
         // The phrase's language goes in, because words too short to decide alone are decided by it.
-        var outcome = _resolver.Evaluate(word, caps, _phrase.LockedLang ?? _settledLang);
+        var outcome = _resolver.Evaluate(word, caps, _phrase.LockedLang ?? _settledLang,
+                                         allowAmbiguous: _settings.AmbiguousLang != "off");
         int gen = _phrase.Generation;
         bool hardBoundary = boundary != ' '; // Enter/Tab ends the phrase after this word
 
@@ -412,7 +411,7 @@ internal sealed class Engine
                 ForgetHeldRun();
                 // The phrase lock decides only when it is one of the candidates; locked to English
                 // with a uk/ru word, the lock knows nothing about which, and the preference does.
-                // "off" with no usable lock → keep.
+                // "off" → keep, even with a usable phrase lock.
                 var lock_ = _phrase.LockedLang;
                 var pick = NWayResolver.ResolveAmbiguity(amb.Winners, lock_, _settings.AmbiguousLang);
                 var w = pick?.Winner;
@@ -444,9 +443,12 @@ internal sealed class Engine
         // Same text in the target layout (Cyrillic identical across uk/ru): switch only, no rewrite.
         if (d.Converted == d.Original)
         {
+            var prevLayout = _catalog.CurrentLayoutId();
             var swPath = LayoutSwitcher.SwitchForeground(d.TargetLayoutId);
             Diagnostics.Log($"  auto: layout -> [{LangLabel(d.TargetLayoutId)}] (text \"{d.Original}\" unchanged) via {swPath}");
             _phrase.Record(word, d.Converted, 1, kind, gen);
+            if (swPath != LayoutSwitcher.SwitchPath.None && prevLayout != d.TargetLayoutId)
+                SeedCancelCycle(d.Original, d.Converted, boundary, d.TargetLayoutId, prevLayout, word);
             return;
         }
         // The boundary char is already on screen; erase word+boundary, re-type converted+boundary.
@@ -460,7 +462,7 @@ internal sealed class Engine
             Diagnostics.Log($"  auto: \"{d.Original}\" -> \"{d.Converted}\" [{LangLabel(d.TargetLayoutId)}] via {path} : {res}");
             _phrase.Record(word, d.Converted, 1, kind, gen);
             RaiseConverted(d.Original, d.Converted, d.TargetLayoutId, ConversionSource.Auto);
-            SeedCancelCycle(d.Original, d.Converted, boundary, d.TargetLayoutId, prevLayout);
+            SeedCancelCycle(d.Original, d.Converted, boundary, d.TargetLayoutId, prevLayout, word);
         }
         else if (res == TextRewriter.Result.Aborted)
         {
@@ -593,20 +595,47 @@ internal sealed class Engine
     }
 
     /// <summary>
-    /// Seed the trigger cycle from an applied auto-fix: the converted text is the only candidate
-    /// and it is already on screen (Step = 1), so the next trigger press — with no typing in
-    /// between — restores the original text and the pre-conversion layout: the one-tap cancel
-    /// the macOS app has. Real typing clears the cycle via the monitor's Typed event.
+    /// Seed an unlimited manual cycle after auto-fix. The first tap remains a one-tap undo.
+    /// For a phrase without a single recorded key sequence, use a reversible mapping of the
+    /// converted text; never guess at unmappable characters or lose the exact original segment.
     /// </summary>
     private void SeedCancelCycle(string original, string converted, char boundary,
-                                 string targetLayoutId, string previousLayoutId)
+                                 string targetLayoutId, string previousLayoutId,
+                                 IReadOnlyList<TypedKey>? recordedKeys = null)
     {
-        var plan = new ManualPlan(original, previousLayoutId,
-                                  new[] { new ManualCandidate(targetLayoutId, converted) });
+        var layouts = _catalog.InstalledLayouts();
+        var target = layouts.FirstOrDefault(l => l.Id == targetLayoutId);
+        IReadOnlyList<TypedKey>? keys = recordedKeys;
+        if (target is null || keys is null || keys.Any(k => k.Char != null) ||
+            _catalog.Render(keys, target) != converted)
+            keys = target is null ? null : ReverseExact(converted, target);
+
+        var alternatives = new List<ManualCandidate>();
+        if (keys is not null)
+            foreach (var layout in layouts)
+            {
+                if (layout.Id == previousLayoutId || layout.Id == targetLayoutId) continue;
+                var rendered = _catalog.Render(keys, layout);
+                if (!string.IsNullOrEmpty(rendered))
+                    alternatives.Add(new ManualCandidate(layout.Id, rendered));
+            }
+        var plan = ManualPlan.AfterAuto(original, previousLayoutId, converted, targetLayoutId, alternatives);
         lock (_cycleLock)
-            _cycle = new Cycle { Plan = plan, Suffix = boundary.ToString(), Step = 1,
-                                 OnScreenLen = converted.Length + 1,
-                                 OnScreenText = converted + boundary };
+            _cycle = new Cycle { Plan = plan, Suffix = boundary.ToString(), Step = plan.Candidates.Count,
+                                 OnScreenLen = converted.Length + 1, OnScreenText = converted + boundary,
+                                 FirstManualStep = false, UndoCandidate = converted };
+    }
+
+    private IReadOnlyList<TypedKey>? ReverseExact(string text, Layout layout)
+    {
+        var map = _catalog.ReverseMap(layout);
+        var keys = new List<TypedKey>(text.Length);
+        foreach (var ch in text)
+        {
+            if (!map.TryGetValue(ch, out var key)) return null;
+            keys.Add(key);
+        }
+        return _catalog.Render(keys, layout) == text ? keys : null;
     }
 
     // ---- Manual N-way cycle ----------------------------------------------------------------
@@ -625,8 +654,7 @@ internal sealed class Engine
     /// </summary>
     private Cycle? StartCycle()
     {
-        // Nothing to switch between: one layout, or none whose language we have a dictionary for. This is
-        // the state a fresh PC is in, and the state the Store reviewer tested in.
+        // Nothing to switch between when fewer than two layouts are installed.
         if (UsableLayoutCount() < 2)
         {
             Diagnostics.Log("(only one usable layout — nothing to convert between)");
@@ -654,7 +682,7 @@ internal sealed class Engine
         {
             var word = cur.Count > 0 ? cur : prev;
             var suffix = cur.Count > 0 ? "" : " ";       // finished word: the boundary space is on screen
-            var plan = _resolver.ManualPlan(word, word.Any(k => k.Caps), _settings.AmbiguousLang);
+            var plan = _resolver.ManualPlan(word, word.Any(k => k.Caps));
             if (plan is null)
             {
                 Diagnostics.Log("(nothing to convert)");
@@ -704,8 +732,8 @@ internal sealed class Engine
     /// <summary>
     /// Build a manual plan from on-screen text: map each character back to the keystroke that
     /// produced it (in whichever installed layout can represent the whole string), then render those
-    /// keystrokes through the other layouts. A dictionary-valid candidate is offered first, preferring
-    /// the ambiguity language, so one tap gives the expected result.
+    /// keystrokes through the other layouts. A unique dictionary-valid candidate is offered first;
+    /// the automatic ambiguity setting is independent.
     /// </summary>
     private ManualPlan? SelectionPlan(string text)
     {
@@ -715,40 +743,33 @@ internal sealed class Engine
         // Source layout: the active one if it can type this text, else any layout that can.
         var ordered = layouts.OrderByDescending(l => l.Id == currentId);
         Layout? source = null;
-        List<TypedKey>? keys = null;
+        IReadOnlyList<TypedKey>? keys = null;
         foreach (var l in ordered)
         {
-            var map = _catalog.ReverseMap(l);
-            var mapped = new List<TypedKey>(text.Length);
-            bool ok = true;
-            foreach (var ch in text)
-            {
-                if (map.TryGetValue(ch, out var k)) mapped.Add(k);
-                else { ok = false; break; }
-            }
-            if (ok) { source = l; keys = mapped; break; }
+            var mapped = ReverseExact(text, l);
+            if (mapped is not null) { source = l; keys = mapped; break; }
         }
         if (source is null || keys is null) return null;
 
         var candidates = new List<ManualCandidate>();
-        var seen = new HashSet<string> { text };
+        var seen = new HashSet<string> { source.Id };
         foreach (var l in layouts)
         {
-            if (l.Id == source.Id) continue;
+            if (!seen.Add(l.Id)) continue;
             var rendered = _catalog.Render(keys, l);
-            if (rendered is null || !seen.Add(rendered)) continue;
+            if (string.IsNullOrEmpty(rendered)) continue;
             candidates.Add(new ManualCandidate(l.Id, rendered));
         }
         if (candidates.Count == 0) return null;
 
-        // Promote a dictionary-valid candidate (preferring the ambiguity language).
+        // Promote only a unique dictionary-valid candidate; never remove other layouts.
         var valid = candidates.Where(c =>
         {
             var lang = LangOf(c.TargetLayoutId);
             var core = SoftGates.LetterCore(c.Converted).ToLowerInvariant();
             return core.Length > 0 && _dict.IsAvailable(lang) && _dict.IsValidWord(core, lang);
         }).ToList();
-        var pick = valid.FirstOrDefault(c => LangOf(c.TargetLayoutId) == _settings.AmbiguousLang) ?? valid.FirstOrDefault();
+        var pick = valid.Count == 1 ? valid[0] : null;
         if (pick is not null)
         {
             candidates.Remove(pick);
@@ -775,16 +796,32 @@ internal sealed class Engine
         // phrase correction would be computed over text that is no longer on screen (macOS parity).
         ResetPhrase();
 
-        bool restore = cyc.Step >= cyc.Plan.Candidates.Count;
-        string targetId = restore ? cyc.Plan.OriginalLayoutId : cyc.Plan.Candidates[cyc.Step].TargetLayoutId;
-        string label = restore ? $"original:{LangLabel(cyc.Plan.OriginalLayoutId)}" : LangLabel(targetId);
-        string text = (restore ? cyc.Plan.Original : cyc.Plan.Candidates[cyc.Step].Converted) + cyc.Suffix;
+        bool restore = cyc.Step == cyc.Plan.Candidates.Count;
+        var candidate = cyc.Plan.AtStep(cyc.Step);
+        string targetId = candidate.TargetLayoutId;
+        string label = restore ? $"original:{LangLabel(targetId)}" : LangLabel(targetId);
+        string text = candidate.Converted + cyc.Suffix;
 
         var path = LayoutSwitcher.SwitchForeground(targetId);
-        // A live selection is erased by a single backspace; afterwards we erase what we typed.
-        int erase = cyc.FromSelection && cyc.Step == 0 ? 1 : cyc.OnScreenLen;
-        var res = TextRewriter.Rewrite(erase, text, waitForKeyUpVk: _settings.TriggerKey,
-                                       original: cyc.OnScreenText);
+        if (path == LayoutSwitcher.SwitchPath.None)
+        {
+            Diagnostics.Log("  manual: layout switch not confirmed — keeping cycle position");
+            return;
+        }
+        // A layout-only step must not erase identical text. A live selection is the exception:
+        // collapse it on the first successful replacement, so subsequent steps use the caret.
+        TextRewriter.Result res;
+        lock (_cycleLock) { if (!ReferenceEquals(_cycle, cyc)) return; }
+        _monitor.ArmRewrite();
+        try
+        {
+            res = !cyc.FromSelection && text == cyc.OnScreenText
+                ? TextRewriter.Result.Ok
+                : TextRewriter.Rewrite(cyc.FromSelection ? 1 : cyc.OnScreenLen, text,
+                                       waitForKeyUpVk: _settings.TriggerKey, original: cyc.OnScreenText,
+                                       shouldAbort: () => _monitor.RewriteAborted);
+        }
+        finally { _monitor.DisarmRewrite(); }
         Diagnostics.Log($"  cycle[{cyc.Step}] -> [{label}] \"{text.TrimEnd()}\" via {path} : {res}");
 
         // A step *proven* not to have landed ends the cycle instead of advancing it. The next step would
@@ -807,20 +844,26 @@ internal sealed class Engine
             NotifyFailure(res);
             return;
         }
-        // Feedback on manual conversions too, but not on the final restore-to-original step. Only the
-        // first step is a fix; the rest are the user steering the same fix through the candidates, and
-        // counting each of them would score one trigger tap three times.
-        else if (!restore)
+        // Manual steering wins over the next automatic boundary correction. Don't count repeated
+        // cycles as separate fixes or show repeated undo prompts on every return to the original.
+        lock (_cycleLock) { if (!ReferenceEquals(_cycle, cyc)) return; }
+        if (!cyc.FromSelection && cyc.Suffix.Length == 0) _monitor.MarkCurrentWordManual();
+        if (!restore)
+        {
             RaiseConverted(cyc.Plan.Original, text, targetId,
-                           cyc.Step == 0 ? ConversionSource.Manual : ConversionSource.ManualCycleStep);
-        // The restore step is the user rejecting a conversion — the moment to offer to remember it.
-        // The first candidate is what had been on screen, so that is the word to suppress.
-        else if (cyc.Plan.Candidates.Count > 0)
-            Undone?.Invoke(cyc.Plan.Original.TrimEnd(), cyc.Plan.Candidates[0].Converted.TrimEnd());
-
+                           cyc.FirstManualStep ? ConversionSource.Manual : ConversionSource.ManualCycleStep);
+            if (cyc.FirstManualStep) cyc.UndoCandidate = candidate.Converted;
+        }
+        else if (cyc.UndoCandidate is string undone)
+        {
+            if (undone != cyc.Plan.Original)
+                Undone?.Invoke(cyc.Plan.Original.TrimEnd(), undone.TrimEnd());
+            cyc.UndoCandidate = null;
+        }
+        cyc.FirstManualStep = false;
+        cyc.FromSelection = false;
         cyc.OnScreenLen = text.Length;
         cyc.OnScreenText = text;
-        cyc.Step++;
-        if (restore) lock (_cycleLock) _cycle = null; // full loop done; next F9 starts fresh
+        cyc.Step = cyc.Plan.NextStep(cyc.Step);
     }
 }

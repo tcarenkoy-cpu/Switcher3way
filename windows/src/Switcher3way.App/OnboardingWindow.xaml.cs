@@ -197,7 +197,7 @@ public sealed partial class OnboardingWindow : Window
                 keys.Add(k);
             }
 
-            var plan = _resolver.ManualPlan(keys, capsLock: false, preferredAmbiguityLang: _s.AmbiguousLang);
+            var plan = _resolver.ManualPlan(keys, capsLock: false);
             var best = plan?.Candidates.FirstOrDefault();
             TryResult.Text = best is null
                 ? Loc.T("onboarding.try.none")
